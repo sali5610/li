@@ -48,12 +48,12 @@ jobs:
       - name: Checkout pinned, already reviewed staging source (no secrets)
         uses: actions/checkout@v4
         with:
-          ref: bb0305bfe035e1974891a7343265c5b4c4fbe21d
+          ref: 252153b8f43a16ed8aa3bf540128ede423ac95e8
           persist-credentials: false
       - name: Verify immutable source and validate app shell
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "bb0305bfe035e1974891a7343265c5b4c4fbe21d"
+          test "$(git rev-parse HEAD)" = "252153b8f43a16ed8aa3bf540128ede423ac95e8"
           python3 tools/validate_site.py
           python3 tools/generate_design_tokens.py --check
           python3 tools/validate_design_system.py

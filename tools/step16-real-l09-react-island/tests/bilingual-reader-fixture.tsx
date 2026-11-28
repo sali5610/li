@@ -51,12 +51,13 @@ export async function runBilingualReaderFixture(host:HTMLElement){
    const saved=initial();
    saved.guidedDraft=marker;
    saved.draft=[marker,marker+' 2',marker+' 3',marker+' 4'];
-   let attempt:Attempt=structuredClone(saved),revision=0;
+   let attempt:Attempt=structuredClone(saved),revision=0,submissionWrites=0;
    const ports:LearningPorts={
     auth:{requireInvitedLearner:async()=>({subjectId:'qa-bilingual-fixture'})},
     attempts:{load:async()=>({attempt:structuredClone(attempt),revision:String(revision)}),
      save:async input=>{
       if(input.expectedRevision!==String(revision))throw Error('QA stale revision '+id);
+      if(input.attempt.submitted)submissionWrites++;
       attempt=structuredClone(input.attempt);return {revision:String(++revision)};
      }},
     sync:{getStatus:async()=> 'on-device'},
@@ -233,6 +234,18 @@ export async function runBilingualReaderFixture(host:HTMLElement){
      const explanation='QA: tự giải thích sau khi đọc bài.';
      typeAnswer(guided()!,explanation);
      await until(()=>attempt.guidedDraft===explanation,id+' step28 guided saved');
+     // Step30: actual optional method rehearsal, not a seeded completed receipt.
+     const methodDetails=journey()!.querySelector<HTMLDetailsElement>('.li-sectioned-method-details');
+     check(!!methodDetails,id+' Step30 missing optional technique');
+     methodDetails!.open=true;
+     const methodField=methodDetails!.querySelector<HTMLTextAreaElement>('textarea');
+     check(!!methodField,id+' Step30 missing technique response');
+     const rehearsal='QA: luyện phương pháp trước câu hỏi độc lập.';
+     typeAnswer(methodField!,rehearsal);
+     await until(()=>Object.values(attempt.methodAttempts??{}).some(a=>a.draft===rehearsal),id+' Step30 method draft saved');
+     await clickText('Nộp lượt luyện');
+     await until(()=>Object.values(attempt.methodAttempts??{}).some(a=>a.submission===rehearsal&&!!a.submittedAt),id+' Step30 method saved');
+     check(!attempt.submitted&&!attempt.reviewed,id+' Step30 method must not complete lesson');
      click('.li-study-book-next');
      await until(()=>journey()?.dataset.liLessonPhase==='practice',id+' step28 practice');
      const answers=Array.from({length:4},(_,i)=>'QA: câu trả lời độc lập số '+(i+1));
@@ -243,8 +256,15 @@ export async function runBilingualReaderFixture(host:HTMLElement){
       await until(()=>attempt.draft[i]===answers[i],id+' step28 answer '+i+' saved');
      }
      check(!attempt.submitted&&!attempt.reviewed&&!attempt.answerRevealed,id+' step28 premature completion');
-     await clickText('Nộp bốn câu');
+     const submitButton=()=>Array.from(journey()?.querySelectorAll<HTMLButtonElement>('button')||[]).find(b=>b.textContent?.trim()==='Nộp bốn câu');
+     await until(()=>!!submitButton()&&!submitButton()!.disabled,id+' Step30 submit enabled');
+     const beforeWrites=submissionWrites;
+     const button=submitButton()!;
+     button.click();button.click(); // same-turn rapid double-click, real handler
      await until(()=>attempt.submitted&&journey()?.dataset.liLessonPhase==='feedback',id+' step28 submitted');
+     await nextFrame();await nextFrame();
+     check(submissionWrites===beforeWrites+1,id+' Step30 duplicate submission write');
+     console.log('STEP30_DOUBLE_SUBMIT_PASS '+id+' one submitted save');
      check(JSON.stringify(attempt.submission)===JSON.stringify(answers)&&!attempt.answerRevealed,id+' step28 submission or reveal incorrect');
      await clickText('Xem đáp án & rubric');
      await until(()=>attempt.answerRevealed&&journey()!.querySelectorAll('.li-learning-rating select').length===4,id+' step28 reveal');
@@ -263,6 +283,8 @@ export async function runBilingualReaderFixture(host:HTMLElement){
      check(attempt.guidedDraft===explanation&&JSON.stringify(attempt.submission)===JSON.stringify(answers)&&
       JSON.stringify(attempt.ratings)===JSON.stringify(ratings)&&attempt.reviewedAt===savedReview.reviewedAt,id+' step28 reopened receipt drift');
      check(normalize(journey()!.textContent||'').includes('Điểm tự chấm: 5 / 8'),id+' step28 visible self-rating');
+     check(Object.values(attempt.methodAttempts??{}).some(a=>a.submission===rehearsal&&!!a.submittedAt),id+' Step30 method receipt lost on reopen');
+     console.log('STEP30_TECHNIQUE_LESSON_REOPEN_PASS '+id+' actual method rehearsal, independent submission and self-review, isolated memory port');
      continuousJourneyChecks++;
 
     }

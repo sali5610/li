@@ -9,7 +9,8 @@ import type {Requester} from './neon-api.js';
 export async function checkInviteAccess(
  endpoint:string,
  auth:NeonAuthSessionPort,
- request:Requester=fetch
+ request:Requester=fetch,
+ expectedAccountId?:string
 ):Promise<boolean>{
  const url=new URL(endpoint);
  if(url.protocol!=='https:'||!url.pathname.endsWith('/rest/v1')||url.username||url.password)
@@ -17,7 +18,11 @@ export async function checkInviteAccess(
  const session=await auth.getSession();
  if(session.error)throw new Error('INVITE_AUTH_SESSION_FAILED');
  const accountId=session.data?.user?.id;
- if(typeof accountId!=='string'||!accountId.trim())return false;
+ if(typeof accountId!=='string'||!accountId.trim()){
+  if(expectedAccountId)throw new Error('INVITE_AUTH_SESSION_FAILED');
+  return false;
+ }
+ if(expectedAccountId&&accountId!==expectedAccountId)throw new Error('INVITE_ACCOUNT_MISMATCH');
  const jwt=await auth.getJWTToken();
  if(typeof jwt!=='string'||jwt.split('.').length!==3)throw new Error('INVITE_JWT_REQUIRED');
  let subject:unknown;
@@ -35,6 +40,25 @@ export async function checkInviteAccess(
  const allowed=await response.json() as unknown;
  if(typeof allowed!=='boolean')throw new Error('INVITE_CHECK_INVALID_RESPONSE');
  return allowed;
+}
+
+/** Fresh managed identity for the first-party invite gate, independent of the
+ * React SDK's cached useSession user. Never persist or expose session tokens.
+ * Browser accepts any renewed HttpOnly cookie before the following /token. */
+export async function fetchFreshNeonSession(authBaseUrl:string,request:Requester=fetch):ReturnType<NeonAuthSessionPort['getSession']>{
+ const base=new URL(authBaseUrl);
+ if(base.protocol!=='https:'||base.username||base.password||base.search||base.hash)throw new Error('INVALID_INVITE_API_URL');
+ const url=new URL(base.toString().replace(/\/$/,'')+'/get-session');
+ url.searchParams.set('disableCookieCache','true');
+ const response=await request(url.toString(),{method:'GET',credentials:'include',redirect:'error',cache:'no-store',headers:{Accept:'application/json'}});
+ if(!response.ok)throw new Error('INVITE_AUTH_SESSION_FAILED');
+ const data:unknown=await response.json();
+ if(data===null)return {data:null};
+ if(!data||typeof data!=='object')throw new Error('INVITE_AUTH_SESSION_FAILED');
+ const value=data as {user?:{id?:unknown};session?:{userId?:unknown}};
+ const uid=value.user?.id;
+ if(typeof uid!=='string'||!uid.trim()||value.session?.userId!==uid)throw new Error('INVITE_AUTH_SESSION_FAILED');
+ return {data:{user:{id:uid}}};
 }
 
 /** Only a three-segment JWT candidate may be sent to Data API.
@@ -85,6 +109,7 @@ export function safeJwtFetchError(problem:unknown):Error{
  * Never surface backend bodies, JWTs, identifiers or raw exception messages. */
 export function safeInviteErrorCode(error:unknown):string{
  const message=error instanceof Error?error.message:'';
+ if(message==='INVITE_CHECK_TIMEOUT')return 'INV-TIMEOUT';
  if(message==='NEON_AUTH_JWT_FETCH_FAILED')return 'INV-JWT-FETCH';
  const jwtStatus=/^NEON_AUTH_JWT_HTTP_(\d{3})$/.exec(message);
  if(jwtStatus){

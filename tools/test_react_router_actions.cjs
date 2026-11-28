@@ -101,7 +101,9 @@ assert.match(buddy,/Settings exports a partial notes JSON/,
 
 // S303: Settings is one React-owned flow, not a collection of hidden-button bridges.
 const auth=read('tools/step16-real-l09-react-island/src/auth/AuthPanel.tsx');
-assert.match(auth,/const permitted=Boolean\(IS_INTEGRATED_LI_APP&&accountId&&access==='granted'&&ownerReady\)/);
+assert.match(auth,/const permitted=Boolean\(IS_INTEGRATED_LI_APP&&accountId&&onlineAccess&&ownerReady\)/);
+assert.match(auth,/const onlineAccess=Boolean\(liveAccountId&&verifiedInvite\?\.uid===liveAccountId&&access==='granted'&&!isOffline&&!isPending&&!error\)/);
+assert.match(auth,/const ownerReady=Boolean\(accountId&&readyOwner===accountId\)/);
 const appConfig=read('tools/step16-real-l09-react-island/src/auth/config.ts');
 assert.match(appConfig,/IS_INTEGRATED_LI_APP=IS_GITHUB_STAGING\|\|/);
 assert.match(appConfig,/VITE_LI_AUTH_TARGET==='cloudflare-first-party'/);

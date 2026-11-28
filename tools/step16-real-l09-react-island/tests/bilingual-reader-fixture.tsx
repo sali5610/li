@@ -35,7 +35,7 @@ const marker='QA saved response — bản nháp giữ nguyên';
 type FixtureApp={liLanguage:{get:()=>string;set:(locale:'vi'|'en')=>void};LiSpellPractice?:{getLessonPracticeSummary?:(lessonId:string,subjectId:string)=>{methodId:string;count:number}[]|null}};
 export async function runBilingualReaderFixture(host:HTMLElement){
  const app=window as unknown as FixtureApp;
- let checks=0,readers=0,reviewChecks=0,evidenceChecks=0,resumeChecks=0,guideReturnChecks=0,reasoningRubricChecks=0,exportChecks=0,continuousJourneyChecks=0;
+ let checks=0,readers=0,reviewChecks=0,evidenceChecks=0,resumeChecks=0,guideReturnChecks=0,reasoningRubricChecks=0,exportChecks=0,continuousJourneyChecks=0,doubleSubmitChecks=0,techniqueReopenChecks=0,reviewTransitionChecks=0;
  const priorSpell=app.LiSpellPractice;
  app.LiSpellPractice={...priorSpell,getLessonPracticeSummary:(lessonId,subjectId)=>
   subjectId==='qa-bilingual-fixture'&&lessonId==='L03-1-2'?[{methodId:'T06',count:2}]:[]};
@@ -51,12 +51,13 @@ export async function runBilingualReaderFixture(host:HTMLElement){
    const saved=initial();
    saved.guidedDraft=marker;
    saved.draft=[marker,marker+' 2',marker+' 3',marker+' 4'];
-   let attempt:Attempt=structuredClone(saved),revision=0;
+   let attempt:Attempt=structuredClone(saved),revision=0,submissionWrites=0;
    const ports:LearningPorts={
     auth:{requireInvitedLearner:async()=>({subjectId:'qa-bilingual-fixture'})},
     attempts:{load:async()=>({attempt:structuredClone(attempt),revision:String(revision)}),
      save:async input=>{
       if(input.expectedRevision!==String(revision))throw Error('QA stale revision '+id);
+      if(input.attempt.submitted)submissionWrites++;
       attempt=structuredClone(input.attempt);return {revision:String(++revision)};
      }},
     sync:{getStatus:async()=> 'on-device'},
@@ -233,6 +234,18 @@ export async function runBilingualReaderFixture(host:HTMLElement){
      const explanation='QA: tự giải thích sau khi đọc bài.';
      typeAnswer(guided()!,explanation);
      await until(()=>attempt.guidedDraft===explanation,id+' step28 guided saved');
+     // Step30: actual optional method rehearsal, not a seeded completed receipt.
+     const methodDetails=journey()!.querySelector<HTMLDetailsElement>('.li-sectioned-method-details');
+     check(!!methodDetails,id+' Step30 missing optional technique');
+     methodDetails!.open=true;
+     const methodField=methodDetails!.querySelector<HTMLTextAreaElement>('textarea');
+     check(!!methodField,id+' Step30 missing technique response');
+     const rehearsal='QA: luyện phương pháp trước câu hỏi độc lập.';
+     typeAnswer(methodField!,rehearsal);
+     await until(()=>Object.values(attempt.methodAttempts??{}).some(a=>a.draft===rehearsal),id+' Step30 method draft saved');
+     await clickText('Nộp lượt luyện');
+     await until(()=>Object.values(attempt.methodAttempts??{}).some(a=>a.submission===rehearsal&&!!a.submittedAt),id+' Step30 method saved');
+     check(!attempt.submitted&&!attempt.reviewed,id+' Step30 method must not complete lesson');
      click('.li-study-book-next');
      await until(()=>journey()?.dataset.liLessonPhase==='practice',id+' step28 practice');
      const answers=Array.from({length:4},(_,i)=>'QA: câu trả lời độc lập số '+(i+1));
@@ -243,8 +256,15 @@ export async function runBilingualReaderFixture(host:HTMLElement){
       await until(()=>attempt.draft[i]===answers[i],id+' step28 answer '+i+' saved');
      }
      check(!attempt.submitted&&!attempt.reviewed&&!attempt.answerRevealed,id+' step28 premature completion');
-     await clickText('Nộp bốn câu');
+     const submitButton=()=>Array.from(journey()?.querySelectorAll<HTMLButtonElement>('button')||[]).find(b=>b.textContent?.trim()==='Nộp bốn câu');
+     await until(()=>!!submitButton()&&!submitButton()!.disabled,id+' Step30 submit enabled');
+     const beforeWrites=submissionWrites;
+     const button=submitButton()!;
+     button.click();button.click(); // same-turn rapid double-click, real handler
      await until(()=>attempt.submitted&&journey()?.dataset.liLessonPhase==='feedback',id+' step28 submitted');
+     await nextFrame();await nextFrame();
+     check(submissionWrites===beforeWrites+1,id+' Step30 duplicate submission write');
+     doubleSubmitChecks++;
      check(JSON.stringify(attempt.submission)===JSON.stringify(answers)&&!attempt.answerRevealed,id+' step28 submission or reveal incorrect');
      await clickText('Xem đáp án & rubric');
      await until(()=>attempt.answerRevealed&&journey()!.querySelectorAll('.li-learning-rating select').length===4,id+' step28 reveal');
@@ -263,6 +283,44 @@ export async function runBilingualReaderFixture(host:HTMLElement){
      check(attempt.guidedDraft===explanation&&JSON.stringify(attempt.submission)===JSON.stringify(answers)&&
       JSON.stringify(attempt.ratings)===JSON.stringify(ratings)&&attempt.reviewedAt===savedReview.reviewedAt,id+' step28 reopened receipt drift');
      check(normalize(journey()!.textContent||'').includes('Điểm tự chấm: 5 / 8'),id+' step28 visible self-rating');
+     check(Object.values(attempt.methodAttempts??{}).some(a=>a.submission===rehearsal&&!!a.submittedAt),id+' Step30 method receipt lost on reopen');
+     techniqueReopenChecks++;
+     // Check the actual progress CTA against the isolated schedule/navigation
+     // port; the real T02 storage/check/rating engine has separate runtime tests.
+     const reviewBridge=window as unknown as {LiSpellPractice?:{getT02Status?:(lessonId:string)=>{dueAt:number|null;awaitingRating:boolean;reviewCount:number}|null;setLessonContext?:(lessonId:string)=>boolean};liMethods?:{open:(method:string,practice?:boolean,lessonId?:string)=>boolean}};
+     const previousPractice=reviewBridge.LiSpellPractice,previousMethods=reviewBridge.liMethods;
+     const returnKey='li.sectioned.guide-return.v1',previousToken=sessionStorage.getItem(returnKey);
+     let schedule={dueAt:null as number|null,awaitingRating:false,reviewCount:0};
+     const openedReview:string[]=[];
+     try{
+      reviewBridge.LiSpellPractice={...previousPractice,getT02Status:lessonId=>lessonId===id?schedule:null,
+       setLessonContext:lessonId=>{openedReview.push(lessonId);return lessonId===id;}};
+      reviewBridge.liMethods={open:(method,practice)=>{check(method==='T02'&&practice===true,id+' Step30 wrong review route');return true;}};
+      const reviewState=()=>journey()?.querySelector<HTMLElement>('[data-li-t02-status]')?.dataset.liT02Status;
+      const updateReview=async(expected:string)=>{window.dispatchEvent(new Event('li:personal-sync-applied'));await until(()=>reviewState()===expected,id+' Step30 review '+expected);reviewTransitionChecks++;};
+      await updateReview('unscheduled');
+      schedule={dueAt:Date.now()+86400000,awaitingRating:false,reviewCount:0};
+      await updateReview('scheduled');
+      // Simulate restored schedule after its due timestamp, not actual elapsed time.
+      schedule={...schedule,dueAt:Date.now()-1000};
+      render(id+'-step30-due-reopened');
+      await until(()=>journey()?.dataset.liLessonPhase==='progress'&&reviewState()==='due',id+' Step30 due on reopen');
+      reviewTransitionChecks++;
+      const reviewButton=journey()!.querySelector<HTMLButtonElement>('[data-li-t02-status] button');
+      await until(()=>!!reviewButton&&!reviewButton.disabled,id+' Step30 review CTA enabled');
+      reviewButton!.click();
+      check(openedReview.length===1&&openedReview[0]===id,id+' Step30 review did not retain lesson context');
+      const reviewToken=JSON.parse(sessionStorage.getItem(returnKey)||'null');
+      check(reviewToken?.id===id&&reviewToken.method==='T02'&&reviewToken.owner==='qa-bilingual-fixture',id+' Step30 review return token');
+      schedule={...schedule,awaitingRating:true};
+      await updateReview('rating');
+      schedule={dueAt:Date.now()+3*86400000,awaitingRating:false,reviewCount:1};
+      await updateReview('scheduled');
+      check(attempt.reviewedAt===savedReview.reviewedAt&&JSON.stringify(attempt.submission)===JSON.stringify(answers),id+' Step30 schedule changed completed attempt');
+     }finally{
+      reviewBridge.LiSpellPractice=previousPractice;reviewBridge.liMethods=previousMethods;
+      if(previousToken===null)sessionStorage.removeItem(returnKey);else sessionStorage.setItem(returnKey,previousToken);
+     }
      continuousJourneyChecks++;
 
     }
@@ -387,6 +445,7 @@ export async function runBilingualReaderFixture(host:HTMLElement){
   await until(()=>host.querySelector('[data-li-lesson-understanding]')?.getAttribute('data-li-lesson-understanding')==='L09-2-1','blocked search relation rendered');
   check(!host.querySelector('[data-li-editorial-related-lessons] button'),'Unavailable routes must not be actionable');
   check(continuousJourneyChecks===1,'Step28 fresh learner journey not exercised');
-  return {status:'PASS',readers,checks,reviewChecks,evidenceChecks,resumeChecks,guideReturnChecks,reasoningRubricChecks,exportChecks,continuousJourneyChecks,searchConnectionChecks,scope:'actual reader render, pre-submit phases and completed receipt render, in-memory locale persistence and simulated guide navigation; not physical device or live cloud'};
+  check(doubleSubmitChecks===1&&techniqueReopenChecks===1&&reviewTransitionChecks===5,'Step30 lifecycle assertions not exercised');
+  return {status:'PASS',readers,checks,reviewChecks,evidenceChecks,resumeChecks,guideReturnChecks,reasoningRubricChecks,exportChecks,continuousJourneyChecks,doubleSubmitChecks,techniqueReopenChecks,reviewTransitionChecks,searchConnectionChecks,scope:'actual reader render, pre-submit phases and completed receipt render, in-memory attempt and schedule ports and simulated guide navigation; not physical device, actual elapsed delay or live cloud'};
  }finally{root.unmount();app.LiSpellPractice=priorSpell;}
 }

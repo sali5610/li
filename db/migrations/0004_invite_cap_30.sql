@@ -34,6 +34,11 @@ SET search_path = pg_catalog, pg_temp
 AS $li_cap_guard$
 BEGIN
   IF NEW.revoked_at IS NULL THEN
+    -- A repeatable-read snapshot could miss the previous lock holder's commit.
+    -- Fail closed for non-default isolation instead of allowing a stale count.
+    IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+      RAISE EXCEPTION USING MESSAGE = 'LI_INVITE_CAP_REQUIRES_READ_COMMITTED', ERRCODE = '25000';
+    END IF;
     -- Held until transaction end. A concurrent 31st approval waits and then
     -- observes the first transaction's committed invitation.
     PERFORM pg_catalog.pg_advisory_xact_lock(5610, 30);
@@ -71,6 +76,10 @@ BEGIN
      OR length(normalized_email) NOT BETWEEN 5 AND 254
      OR position('@' in normalized_email) <= 1 THEN
     RAISE EXCEPTION USING MESSAGE = 'LI_INVITE_EMAIL_INVALID', ERRCODE = '22023';
+  END IF;
+
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING MESSAGE = 'LI_INVITE_CAP_REQUIRES_READ_COMMITTED', ERRCODE = '25000';
   END IF;
 
   -- Same transactional lock as the direct-write guard: no racing approvals.

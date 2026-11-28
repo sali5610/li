@@ -35,7 +35,7 @@ const marker='QA saved response — bản nháp giữ nguyên';
 type FixtureApp={liLanguage:{get:()=>string;set:(locale:'vi'|'en')=>void};LiSpellPractice?:{getLessonPracticeSummary?:(lessonId:string,subjectId:string)=>{methodId:string;count:number}[]|null}};
 export async function runBilingualReaderFixture(host:HTMLElement){
  const app=window as unknown as FixtureApp;
- let checks=0,readers=0,reviewChecks=0,evidenceChecks=0,resumeChecks=0,guideReturnChecks=0,reasoningRubricChecks=0,exportChecks=0;
+ let checks=0,readers=0,reviewChecks=0,evidenceChecks=0,resumeChecks=0,guideReturnChecks=0,reasoningRubricChecks=0,exportChecks=0,continuousJourneyChecks=0;
  const priorSpell=app.LiSpellPractice;
  app.LiSpellPractice={...priorSpell,getLessonPracticeSummary:(lessonId,subjectId)=>
   subjectId==='qa-bilingual-fixture'&&lessonId==='L03-1-2'?[{methodId:'T06',count:2}]:[]};
@@ -215,6 +215,56 @@ export async function runBilingualReaderFixture(host:HTMLElement){
       await until(()=>revoked==='blob:step24-test',id+' blob URL not released');
       exportChecks++;
      }finally{URL.createObjectURL=oldCreate;URL.revokeObjectURL=oldRevoke;HTMLAnchorElement.prototype.click=oldClick;}
+     // Step28: one fresh real reader journey. Use the same isolated owner port,
+     // but do not seed drafts, submission or ratings. Exercise actual DOM edits.
+     attempt=initial();revision++;render(id+'-step28-fresh');
+     await until(()=>journey()?.dataset.liLessonPhase==='read',id+' step28 fresh read');
+     click('.li-study-book-next');
+     await until(()=>journey()?.dataset.liLessonPhase==='guided',id+' step28 guided');
+     const typeAnswer=(field:HTMLTextAreaElement,value:string)=>{
+      const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')?.set;
+      if(!setter)throw Error('Missing native textarea setter');
+      setter.call(field,value);
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+     };
+     const guided=()=>Array.from(journey()?.querySelectorAll<HTMLTextAreaElement>('textarea')||[])
+      .find(el=>Array.from(el.labels||[]).some(label=>normalize(label.textContent||'')==='Tự giải thích'));
+     await until(()=>!!guided()&&!guided()!.disabled,id+' step28 guided input');
+     const explanation='QA: tự giải thích sau khi đọc bài.';
+     typeAnswer(guided()!,explanation);
+     await until(()=>attempt.guidedDraft===explanation,id+' step28 guided saved');
+     click('.li-study-book-next');
+     await until(()=>journey()?.dataset.liLessonPhase==='practice',id+' step28 practice');
+     const answers=Array.from({length:4},(_,i)=>'QA: câu trả lời độc lập số '+(i+1));
+     const fields=()=>Array.from(journey()?.querySelectorAll<HTMLTextAreaElement>('.li-sectioned-question-field textarea')||[]);
+     await until(()=>fields().length===4,id+' step28 four questions');
+     for(let i=0;i<answers.length;i++){
+      typeAnswer(fields()[i],answers[i]);
+      await until(()=>attempt.draft[i]===answers[i],id+' step28 answer '+i+' saved');
+     }
+     check(!attempt.submitted&&!attempt.reviewed&&!attempt.answerRevealed,id+' step28 premature completion');
+     await clickText('Nộp bốn câu');
+     await until(()=>attempt.submitted&&journey()?.dataset.liLessonPhase==='feedback',id+' step28 submitted');
+     check(JSON.stringify(attempt.submission)===JSON.stringify(answers)&&!attempt.answerRevealed,id+' step28 submission or reveal incorrect');
+     await clickText('Xem đáp án & rubric');
+     await until(()=>attempt.answerRevealed&&journey()!.querySelectorAll('.li-learning-rating select').length===4,id+' step28 reveal');
+     const ratings=[2,1,0,2];
+     for(let i=0;i<ratings.length;i++){
+      const field=journey()!.querySelectorAll<HTMLSelectElement>('.li-learning-rating select')[i];
+      field.value=String(ratings[i]);
+      field.dispatchEvent(new Event('change',{bubbles:true}));
+      await until(()=>attempt.ratings[i]===ratings[i],id+' step28 rating '+i+' saved');
+     }
+     await clickText('Lưu tự đánh giá');
+     await until(()=>attempt.reviewed&&journey()?.dataset.liLessonPhase==='progress',id+' step28 reviewed progress');
+     const savedReview=structuredClone(attempt);
+     render(id+'-step28-reopened');
+     await until(()=>journey()?.dataset.liLessonPhase==='progress'&&journey()?.dataset.liLessonReviewed==='true',id+' step28 reopened completed');
+     check(attempt.guidedDraft===explanation&&JSON.stringify(attempt.submission)===JSON.stringify(answers)&&
+      JSON.stringify(attempt.ratings)===JSON.stringify(ratings)&&attempt.reviewedAt===savedReview.reviewedAt,id+' step28 reopened receipt drift');
+     check(normalize(journey()!.textContent||'').includes('Điểm tự chấm: 5 / 8'),id+' step28 visible self-rating');
+     continuousJourneyChecks++;
+
     }
    }
    // One representative per real reader implementation: no answers needed
@@ -336,6 +386,7 @@ export async function runBilingualReaderFixture(host:HTMLElement){
    searchContext={{canOpen:()=>false,onOpen:()=>{throw Error('Unauthorized related route opened');}}}/>);
   await until(()=>host.querySelector('[data-li-lesson-understanding]')?.getAttribute('data-li-lesson-understanding')==='L09-2-1','blocked search relation rendered');
   check(!host.querySelector('[data-li-editorial-related-lessons] button'),'Unavailable routes must not be actionable');
-  return {status:'PASS',readers,checks,reviewChecks,evidenceChecks,resumeChecks,guideReturnChecks,reasoningRubricChecks,exportChecks,searchConnectionChecks,scope:'actual reader render, pre-submit phases and completed receipt render, in-memory locale persistence and simulated guide navigation; not physical device or live cloud'};
+  check(continuousJourneyChecks===1,'Step28 fresh learner journey not exercised');
+  return {status:'PASS',readers,checks,reviewChecks,evidenceChecks,resumeChecks,guideReturnChecks,reasoningRubricChecks,exportChecks,continuousJourneyChecks,searchConnectionChecks,scope:'actual reader render, pre-submit phases and completed receipt render, in-memory locale persistence and simulated guide navigation; not physical device or live cloud'};
  }finally{root.unmount();app.LiSpellPractice=priorSpell;}
 }

@@ -13,6 +13,9 @@ const account=read('tools/step16-real-l09-react-island/src/auth/AuthPanel.tsx');
 test('Cloudflare assembly inserts real boot scenes before protected app and retains approved assets',()=>{
  assert.match(builder,/cloudflare-boot\.html/);
  assert.match(builder,/html:not\(\.li-boot-ready\) \.app/);
+ assert.match(builder,/html:not\(\.li-auth-verified\) \.mobile-nav/);
+ assert.match(builder,/html:not\(\.li-boot-ready\) \.mobile-nav/);
+ assert.match(builder,/html\.li-auth-verified\.li-account-open \.mobile-nav\{display:none!important\}/);
  assert.match(builder,/html\.li-boot-ready #li-boot-splash\{display:none!important\}/);
  for(const id of ['li-boot-loading','li-boot-error','li-boot-error-retry']){
   assert(boot.includes('id="'+id+'"'));

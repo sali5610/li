@@ -101,7 +101,9 @@ assert.match(buddy,/Settings exports a partial notes JSON/,
 
 // S303: Settings is one React-owned flow, not a collection of hidden-button bridges.
 const auth=read('tools/step16-real-l09-react-island/src/auth/AuthPanel.tsx');
-assert.match(auth,/const permitted=Boolean\(IS_INTEGRATED_LI_APP&&accountId&&access==='granted'&&ownerReady\)/);
+assert.match(auth,/const permitted=Boolean\(IS_INTEGRATED_LI_APP&&accountId&&onlineAccess&&ownerReady\)/);
+assert.match(auth,/const onlineAccess=Boolean\(liveAccountId&&verifiedInvite\?\.uid===liveAccountId&&access==='granted'&&!isOffline&&!isPending&&!error\)/);
+assert.match(auth,/const ownerReady=Boolean\(accountId&&readyOwner===accountId\)/);
 const appConfig=read('tools/step16-real-l09-react-island/src/auth/config.ts');
 assert.match(appConfig,/IS_INTEGRATED_LI_APP=IS_GITHUB_STAGING\|\|/);
 assert.match(appConfig,/VITE_LI_AUTH_TARGET==='cloudflare-first-party'/);
@@ -432,7 +434,7 @@ console.log('PASS React study mode: local/cross-device updates without hidden Gu
 {
  const authSource=read('tools/step16-real-l09-react-island/src/auth/AuthPanel.tsx');
  const a=authSource.indexOf(' // Privacy consent is a DATA setting, never an authentication control.');
- const b=authSource.indexOf(' // Do not reveal native lesson state from another invited account.',a);
+ const b=authSource.indexOf(' // Local data must belong to the verified account before any private UI mounts.',a);
  assert(a>=0&&b>a,'Find actual Auth-owned private journal consent effect');
  const ts=require('./step16-real-l09-react-island/node_modules/typescript');
  const compiled=ts.transpileModule('function mountConsent(){\n'+
@@ -442,7 +444,7 @@ console.log('PASS React study mode: local/cross-device updates without hidden Gu
  const events=[],writes=[];
  let clean=()=>{};
  const ctx={
-  accountId:'invited-A',access:'granted',ownerReady:true,
+  accountId:'invited-A',access:'granted',onlineAccess:true,ownerReady:true,
   journalBusy:false,journalChoice:false,journalError:'',locale:'vi',
   IS_INTEGRATED_LI_APP:true,
   toggleJournalCloud:next=>writes.push(next),
@@ -467,7 +469,7 @@ console.log('PASS React study mode: local/cross-device updates without hidden Gu
   'Auth cleanup cannot leave an unsafe consent port for a signed-out account');
 
  // No native checkbox => permission state is still enforced by verified Auth.
- ctx.access='denied';
+ ctx.access='denied';ctx.onlineAccess=false;
  vm.runInContext('mountConsent();',ctx);
  const denied=ctx.window.liJournalCloudConsent;
  assert.equal(denied.getView().visible,false);
@@ -477,7 +479,7 @@ console.log('PASS React study mode: local/cross-device updates without hidden Gu
  clean();
 
  // The shipped source-site/native fallback remains functional if present.
- ctx.access='granted';ctx.journalChoice=true;
+ ctx.access='granted';ctx.onlineAccess=true;ctx.journalChoice=true;
  let listener,unsubscribed=false;
  const card={hidden:true},detail={textContent:''};
  const checkbox={

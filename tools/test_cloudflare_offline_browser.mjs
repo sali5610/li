@@ -6,8 +6,10 @@ import {createServer} from 'node:https';
 import {readFileSync,mkdtempSync,rmSync,statSync} from 'node:fs';
 import {resolve,extname,join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {pathToFileURL} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 const dir=resolve('dist-cloudflare-auth-candidate'), origin='https://li5610.pages.dev';
+const {default:artifactWorker}=await import(pathToFileURL(join(dir,'_worker.js')).href);
 const tmp=mkdtempSync(join(tmpdir(),'li-offline-browser-'));
 execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-keyout',join(tmp,'key.pem'),'-out',join(tmp,'cert.pem'),'-subj','/CN=li5610.pages.dev'],{stdio:'ignore'});
 let cut=false,servedAfterCut=0,onlineFixture=false,inviteCalls=0,inviteFailures=0,invited=true,inviteDenials=0,freshSessions=0;
@@ -16,7 +18,7 @@ const dataHost='ep-misty-snow-azfrrm3o.apirest.c-3.ap-southeast-1.aws.neon.tech'
 const fixtureToken=()=>['e30',Buffer.from(JSON.stringify({sub:fixtureId,role:'authenticated',exp:Math.floor(Date.now()/1000)+600})).toString('base64url'),'qa-only-unsigned'].join('.');
 const json=(res,value,status=200,headers={})=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store',...headers});res.end(JSON.stringify(value));};
 const mime={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json','.png':'image/png','.webp':'image/webp','.svg':'image/svg+xml'};
-const server=createServer({key:readFileSync(join(tmp,'key.pem')),cert:readFileSync(join(tmp,'cert.pem'))},(req,res)=>{
+const server=createServer({key:readFileSync(join(tmp,'key.pem')),cert:readFileSync(join(tmp,'cert.pem'))},async(req,res)=>{
  if(cut){servedAfterCut++;req.socket.destroy();return;}
  const url=new URL(req.url,origin);
  // Isolated HTTPS provider simulator; DNS is pinned to loopback, every other
@@ -47,8 +49,15 @@ const server=createServer({key:readFileSync(join(tmp,'key.pem')),cert:readFileSy
  if(!file.startsWith(dir+'/')){res.writeHead(403);res.end();return;}
  try{
   if(!statSync(file).isFile())throw Error('not file');
-  res.writeHead(200,{'Content-Type':mime[extname(file)]||'application/octet-stream','Cache-Control':'no-store'});
-  res.end(readFileSync(file));
+  const bytes=readFileSync(file);
+  const headers={'Content-Type':mime[extname(file)]||'application/octet-stream','Cache-Control':'no-store'};
+  if(extname(file)==='.html'){
+   // Serve actual artifact Worker response, not a duplicated policy fixture.
+   const response=await artifactWorker.fetch(new Request(url.href),{ASSETS:{fetch:async()=>new Response(bytes,{headers})}});
+   res.writeHead(response.status,Object.fromEntries(response.headers));
+   res.end(Buffer.from(await response.arrayBuffer()));
+  }else{res.writeHead(200,headers);res.end(bytes);}
+
  }catch{res.writeHead(404);res.end();}
 });
 await new Promise((r,j)=>{server.once('error',j);server.listen(8766,'127.0.0.1',r);});
@@ -81,7 +90,7 @@ async function start(){
  });
  await send('Page.enable');await send('Runtime.enable');await send('Network.enable');
  // Read-only diagnostics from before the app code runs. Only synthetic QA data.
- await send('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin==='https://li5610.pages.dev'){try{window.__qaInitial={online:navigator.onLine,owner:localStorage.getItem('li.sync.local-owner.v1')==='offline-qa-owner',grant:JSON.parse(localStorage.getItem('li.offline.device-invite.v3')||'null')?.uid==='offline-qa-owner'};}catch{window.__qaInitial={storageError:true};}}`});
+ await send('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin==='https://li5610.pages.dev'){try{window.__qaCspViolations=[];document.addEventListener('securitypolicyviolation',e=>window.__qaCspViolations.push({directive:e.effectiveDirective,blocked:e.blockedURI,source:e.sourceFile,line:e.lineNumber,column:e.columnNumber}));window.__qaInitial={online:navigator.onLine,owner:localStorage.getItem('li.sync.local-owner.v1')==='offline-qa-owner',grant:JSON.parse(localStorage.getItem('li.offline.device-invite.v3')||'null')?.uid==='offline-qa-owner'};}catch{window.__qaInitial={storageError:true};}}`});
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
 }
 async function stop(){
@@ -208,4 +217,31 @@ try{
  await onlineReady('manual recovery without reload');
  assert.equal(await evaluate('window.__qaWakeMarker'),'same-document');
  console.log('PASS in-app verification retry from denied state without page refresh');
+ const violations=await evaluate("window.__qaCspViolations");
+ // The bundled validator probes JIT availability with an empty Function
+ // constructor inside try/catch, returning false on CSP rejection. Accept
+ // only that exact harmless probe, never an arbitrary blocked eval.
+ const knownJitProbe=v=>{
+  if(v.directive!=='script-src'||v.blocked!=='eval'||v.source!==origin+'/assets/li-first-party-app.js'||v.line<1||v.column<1)return false;
+  const row=readFileSync(join(dir,'assets/li-first-party-app.js'),'utf8').split('\n')[v.line-1]||'';
+  const column=v.column-1;
+  const context=row.slice(Math.max(0,column-220),column+220);
+  const probe='try{return Function('+String.fromCharCode(96,96)+'),!0}catch{return!1}';
+  return context.includes('jitless')&&context.includes(probe)&&
+   Math.abs(row.indexOf(probe,Math.max(0,column-220))-column)<60;
+ };
+ assert(violations.length<=1,'unexpected repeated CSP violations');
+ for(const v of violations){
+  assert(knownJitProbe(v),'Unexpected CSP violation: '+JSON.stringify(v));
+  console.log('LI_CSP_JITLESS_FALLBACK_PASS',JSON.stringify(v));
+ }
+
+ const csp=await evaluate("fetch('/',{cache:'no-store'}).then(r=>r.headers.get('Content-Security-Policy'))");
+ assert.match(csp,/frame-ancestors 'none'/);
+ assert.match(csp,/script-src 'self' 'unsafe-inline'/);
+ await evaluate("(()=>{const s=document.createElement('script');s.src='https://csp-qa.invalid/blocked.js';document.head.append(s);return true})()");
+ await wait(()=>evaluate("window.__qaCspViolations.some(e=>e.directive.startsWith('script-src')&&e.blocked.includes('csp-qa.invalid'))"),'browser rejected cross-origin script by enforced CSP');
+ console.log('LI_ARTIFACT_DOCUMENT_CSP_FOREIGN_SCRIPT_BLOCK_PASS');
+ assert.doesNotMatch(csp,/unsafe-eval/,'do not enable dynamic code execution');
+ console.log('LI_ARTIFACT_DOCUMENT_CSP_PASS: actual Worker header, critical auth/offline flow and browser foreign script rejection');
 }finally{await stop();server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

@@ -34,3 +34,15 @@ export function firstPartySessionRequest(request:Request):Request{
  url.searchParams.set('disableCookieCache','true');
  return new Request(url.toString(),request);
 }
+
+/** Compatibility baseline: legacy inline scripts/handlers still run. Block
+ * cross-origin scripts, string eval, plugin objects and cross-site framing.
+ * No default-src/connect-src restriction until actual signed/provider and
+ * external reference flows are audited. This is NOT a strict nonce-based CSP. */
+export const DOCUMENT_CSP="script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+export function protectHtmlDocument(response:Response):Response{
+ if(!/^text\/html(?:\s*;|$)/i.test(response.headers.get('Content-Type')||''))return response;
+ const headers=new Headers(response.headers);
+ headers.append('Content-Security-Policy',DOCUMENT_CSP);
+ return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+}

@@ -195,7 +195,7 @@ test('compatibility document CSP blocks foreign scripts and framing without chan
  assert.match(DOCUMENT_CSP,/object-src 'none'/);
  assert.match(DOCUMENT_CSP,/base-uri 'self'/);
  assert.match(DOCUMENT_CSP,/frame-ancestors 'none'/);
- assert.doesNotMatch(DOCUMENT_CSP,/unsafe-eval|https?:|\\*/);
+ assert.doesNotMatch(DOCUMENT_CSP,/unsafe-eval|https?:|\*/);
  assert.equal(protectedHtml.headers.get('X-QA'),'keep');
  assert.equal(protectedHtml.headers.get('Cache-Control'),'no-store');
  assert.equal(await protectedHtml.text(),'<!doctype html><title>li.</title>');

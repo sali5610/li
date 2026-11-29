@@ -164,6 +164,23 @@ jobs:
               result('credential_signature_scan',not hits,gap=not hits and (missing>0 or len(paths)>30 or scanned==0))
           else:
               result('credential_signature_scan',False,gap=True)
+          # Compare last evidenced successful immutable deployment to canonical public
+          # assets. This is reachability/identity evidence, not a rollback execution.
+          import hashlib
+          rollback = 'https://c9554207.li5610.pages.dev'
+          for asset in ('/assets/li-first-party-app.js','/assets/li-react-learning.css','/sw.js'):
+              a,ah,ab=call(PAGES+asset)
+              b,bh,bb=call(rollback+asset)
+              label='rollback_asset_'+asset.rsplit('/',1)[-1]
+              result(label,a==200 and b==200 and ab is not None and bb is not None and hashlib.sha256(ab).digest()==hashlib.sha256(bb).digest(),b,gap=(a==0 or b==0))
+          staging='https://sali5610.github.io/li'
+          expected='6046fc5dc926135ddce821f292bf8d84819f23c0'
+          s,h,b=call(staging+'/build-info.json?source='+expected)
+          revision=obj(b)
+          result('staging_exact_source',s==200 and isinstance(revision,dict) and revision.get('sha')==expected,s)
+          s,h,b=call(staging+'/?li_build='+expected[:12])
+          result('staging_exact_app_html',s==200 and b is not None and ('name="li-staging-build" content="'+expected+'"').encode() in b,s)
+
           for name in ('signed_two_account_owner_isolation','signed_oauth_cookie_flags','full_asset_and_runtime_log_scan','full_account_quota_analytics','rollback_exercise'):
               result(name,False,gap=True)
           print('SUMMARY', 'fail='+str(len(failures)), 'not_run='+str(len(gaps)), 'no_production_write_or_deploy')

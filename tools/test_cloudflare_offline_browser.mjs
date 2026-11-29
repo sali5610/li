@@ -90,7 +90,7 @@ async function start(){
  });
  await send('Page.enable');await send('Runtime.enable');await send('Network.enable');
  // Read-only diagnostics from before the app code runs. Only synthetic QA data.
- await send('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin==='https://li5610.pages.dev'){try{window.__qaCspViolations=[];document.addEventListener('securitypolicyviolation',e=>window.__qaCspViolations.push({directive:e.effectiveDirective,blocked:e.blockedURI}));window.__qaInitial={online:navigator.onLine,owner:localStorage.getItem('li.sync.local-owner.v1')==='offline-qa-owner',grant:JSON.parse(localStorage.getItem('li.offline.device-invite.v3')||'null')?.uid==='offline-qa-owner'};}catch{window.__qaInitial={storageError:true};}}`});
+ await send('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin==='https://li5610.pages.dev'){try{window.__qaCspViolations=[];document.addEventListener('securitypolicyviolation',e=>window.__qaCspViolations.push({directive:e.effectiveDirective,blocked:e.blockedURI,source:e.sourceFile,line:e.lineNumber,column:e.columnNumber}));window.__qaInitial={online:navigator.onLine,owner:localStorage.getItem('li.sync.local-owner.v1')==='offline-qa-owner',grant:JSON.parse(localStorage.getItem('li.offline.device-invite.v3')||'null')?.uid==='offline-qa-owner'};}catch{window.__qaInitial={storageError:true};}}`});
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
 }
 async function stop(){
@@ -217,11 +217,30 @@ try{
  await onlineReady('manual recovery without reload');
  assert.equal(await evaluate('window.__qaWakeMarker'),'same-document');
  console.log('PASS in-app verification retry from denied state without page refresh');
- assert.deepEqual(await evaluate("window.__qaCspViolations"),[],'critical auth wake flow blocked by CSP');
+ const violations=await evaluate("window.__qaCspViolations");
+ // A blocked dynamic-code capability probe may be intentional. Keep CSP
+ // enforced and identify the exact emitted code before deciding its impact.
+ for(const v of violations){
+  console.log('CSP_DIAGNOSTIC',JSON.stringify(v));
+  if(v.source&&v.line>0){
+   const u=new URL(v.source,origin);
+   if(u.origin===origin&&/\.(?:js|mjs)$/.test(u.pathname)){
+    const file=resolve(dir,'.'+u.pathname);
+    if(file.startsWith(dir+'/')){
+     const row=readFileSync(file,'utf8').split('\n')[v.line-1]||'';
+     const column=Math.max(0,v.column-1);
+     console.log('CSP_SOURCE_CONTEXT',u.pathname,v.line,v.column,row.slice(Math.max(0,column-220),column+220));
+    }
+   }
+  }
+ }
+
  const csp=await evaluate("fetch('/',{cache:'no-store'}).then(r=>r.headers.get('Content-Security-Policy'))");
  assert.match(csp,/frame-ancestors 'none'/);
  assert.match(csp,/script-src 'self' 'unsafe-inline'/);
  await evaluate("(()=>{const s=document.createElement('script');s.src='https://csp-qa.invalid/blocked.js';document.head.append(s);return true})()");
  await wait(()=>evaluate("window.__qaCspViolations.some(e=>e.directive.startsWith('script-src')&&e.blocked.includes('csp-qa.invalid'))"),'browser rejected cross-origin script by enforced CSP');
+ console.log('LI_ARTIFACT_DOCUMENT_CSP_FOREIGN_SCRIPT_BLOCK_PASS');
+ assert.deepEqual(violations,[],'unexpected CSP events; diagnose before accepting candidate');
  console.log('LI_ARTIFACT_DOCUMENT_CSP_PASS: actual Worker header, critical auth/offline flow and browser foreign script rejection');
 }finally{await stop();server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

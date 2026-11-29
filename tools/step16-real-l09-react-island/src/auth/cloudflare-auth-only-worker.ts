@@ -6,7 +6,7 @@
  * approval and a Cloudflare secret with >=32 characters.
  */
 import {handleAuthProxyRequest,processAuthMiddleware} from '@neondatabase/auth/server';
-import {FIRST_PARTY_ORIGIN,FIRST_PARTY_AUTH_PREFIX,authProxyPath,isFirstPartyCallback,firstPartySessionRequest}
+import {FIRST_PARTY_ORIGIN,FIRST_PARTY_AUTH_PREFIX,authProxyPath,isFirstPartyCallback,firstPartySessionRequest,protectHtmlDocument}
  from './first-party-contract.js';
 
 const UPSTREAM_NEON_AUTH_URL=
@@ -34,7 +34,7 @@ export default {
    return errorResponse('Not found',404);
   const isAuth=url.pathname.startsWith(FIRST_PARTY_AUTH_PREFIX);
   const callback=isFirstPartyCallback(url);
-  if(!isAuth&&!callback)return env.ASSETS.fetch(request);
+  if(!isAuth&&!callback)return protectHtmlDocument(await env.ASSETS.fetch(request));
   const secret=env.NEON_AUTH_COOKIE_SECRET;
   if(!secret||secret.length<32)return errorResponse('Auth unavailable',503);
   if(isAuth){
@@ -62,6 +62,6 @@ export default {
    for(const cookie of result.cookies)response.headers.append('Set-Cookie',cookie);
    return response;
   }
-  return env.ASSETS.fetch(request);
+  return protectHtmlDocument(await env.ASSETS.fetch(request));
  }
 };

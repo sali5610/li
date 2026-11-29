@@ -7,7 +7,7 @@ const source=readFileSync(new URL('../src/auth/first-party-contract.ts',import.m
 const js=ts.transpileModule(source,{compilerOptions:{
  module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022
 }}).outputText;
-const {authProxyPath,isFirstPartyCallback,firstPartySessionRequest,FIRST_PARTY_ORIGIN}=await import(
+const {authProxyPath,isFirstPartyCallback,firstPartySessionRequest,FIRST_PARTY_ORIGIN,protectHtmlDocument,DOCUMENT_CSP}=await import(
  'data:text/javascript;base64,'+Buffer.from(js).toString('base64')
 );
 
@@ -184,4 +184,23 @@ test('managed session restore forwards the real upstream renewal cookie; no sess
   assert.equal(await expired.json(),null);
   assert.equal(directCalls,2);
  }finally{globalThis.fetch=nativeFetch;}
+});
+
+
+test('compatibility document CSP blocks foreign scripts and framing without changing non-document responses',async()=>{
+ const html=new Response('<!doctype html><title>li.</title>',{headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-QA':'keep'}});
+ const protectedHtml=protectHtmlDocument(html);
+ assert.equal(protectedHtml.headers.get('Content-Security-Policy'),DOCUMENT_CSP);
+ assert.match(DOCUMENT_CSP,/script-src 'self' 'unsafe-inline'/);
+ assert.match(DOCUMENT_CSP,/object-src 'none'/);
+ assert.match(DOCUMENT_CSP,/base-uri 'self'/);
+ assert.match(DOCUMENT_CSP,/frame-ancestors 'none'/);
+ assert.doesNotMatch(DOCUMENT_CSP,/unsafe-eval|https?:|\\*/);
+ assert.equal(protectedHtml.headers.get('X-QA'),'keep');
+ assert.equal(protectedHtml.headers.get('Cache-Control'),'no-store');
+ assert.equal(await protectedHtml.text(),'<!doctype html><title>li.</title>');
+ for(const type of ['application/json','application/javascript','text/css']){
+  const asset=new Response('asset',{headers:{'Content-Type':type}});
+  assert.equal(protectHtmlDocument(asset),asset);
+ }
 });

@@ -213,20 +213,28 @@ jobs:
           if project.get("success") is not True or canonical.get("short_id") != expected:
               raise SystemExit("LIVE_PAGES_BASELINE_CHANGED_STOP")
           deployment_id = canonical.get("id")
-          if not isinstance(deployment_id, str) or not deployment_id:
+          import re
+          if not isinstance(deployment_id, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", deployment_id):
               raise SystemExit("LIVE_PAGES_ROLLBACK_ID_MISSING_STOP")
-          history_request = urllib.request.Request(
-              f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/li5610/deployments?per_page=20&page=1",
+          # Query the exact canonical deployment, not a paginated history window.
+          # Retain identity, production environment and successful deploy checks.
+          detail_request = urllib.request.Request(
+              f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/li5610/deployments/{deployment_id}",
               headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
-          with urllib.request.urlopen(history_request, timeout=20) as response:
-              history = json.load(response)
-          if history.get("success") is not True or not any(
-              item.get("id") == deployment_id and item.get("short_id") == expected
-              and item.get("environment") == "production"
-              and (item.get("latest_stage") or {}).get("status") == "success"
-              for item in (history.get("result") or []) if isinstance(item, dict)
-          ):
-              raise SystemExit("LIVE_PAGES_ROLLBACK_HISTORY_UNVERIFIED_STOP")
+          with urllib.request.urlopen(detail_request, timeout=20) as response:
+              detail = json.load(response)
+          target = detail.get("result") or {}
+          checks = {
+              "api_success": detail.get("success") is True,
+              "same_id": target.get("id") == deployment_id,
+              "same_short_id": target.get("short_id") == expected,
+              "production": target.get("environment") == "production",
+              "successful_stage": (target.get("latest_stage") or {}).get("status") == "success",
+          }
+          # Log booleans only, never credentials or deployment configuration.
+          print("ROLLBACK_TARGET_CHECKS", json.dumps(checks, sort_keys=True))
+          if not all(checks.values()):
+              raise SystemExit("LIVE_PAGES_ROLLBACK_TARGET_UNVERIFIED_STOP")
           print("EXPECTED_LIVE_PAGES_BASELINE_PASS")
           print("PRIOR_SUCCESSFUL_PRODUCTION_ROLLBACK_TARGET_PASS", expected)
           PY

@@ -218,21 +218,22 @@ try{
  assert.equal(await evaluate('window.__qaWakeMarker'),'same-document');
  console.log('PASS in-app verification retry from denied state without page refresh');
  const violations=await evaluate("window.__qaCspViolations");
- // A blocked dynamic-code capability probe may be intentional. Keep CSP
- // enforced and identify the exact emitted code before deciding its impact.
+ // The bundled validator probes JIT availability with an empty Function
+ // constructor inside try/catch, returning false on CSP rejection. Accept
+ // only that exact harmless probe, never an arbitrary blocked eval.
+ const knownJitProbe=v=>{
+  if(v.directive!=='script-src'||v.blocked!=='eval'||v.source!==origin+'/assets/li-first-party-app.js'||v.line<1||v.column<1)return false;
+  const row=readFileSync(join(dir,'assets/li-first-party-app.js'),'utf8').split('\n')[v.line-1]||'';
+  const column=v.column-1;
+  const context=row.slice(Math.max(0,column-220),column+220);
+  const probe='try{return Function('+String.fromCharCode(96,96)+'),!0}catch{return!1}';
+  return context.includes('jitless')&&context.includes(probe)&&
+   Math.abs(row.indexOf(probe,Math.max(0,column-220))-column)<60;
+ };
+ assert(violations.length<=1,'unexpected repeated CSP violations');
  for(const v of violations){
-  console.log('CSP_DIAGNOSTIC',JSON.stringify(v));
-  if(v.source&&v.line>0){
-   const u=new URL(v.source,origin);
-   if(u.origin===origin&&/\.(?:js|mjs)$/.test(u.pathname)){
-    const file=resolve(dir,'.'+u.pathname);
-    if(file.startsWith(dir+'/')){
-     const row=readFileSync(file,'utf8').split('\n')[v.line-1]||'';
-     const column=Math.max(0,v.column-1);
-     console.log('CSP_SOURCE_CONTEXT',u.pathname,v.line,v.column,row.slice(Math.max(0,column-220),column+220));
-    }
-   }
-  }
+  assert(knownJitProbe(v),'Unexpected CSP violation: '+JSON.stringify(v));
+  console.log('LI_CSP_JITLESS_FALLBACK_PASS',JSON.stringify(v));
  }
 
  const csp=await evaluate("fetch('/',{cache:'no-store'}).then(r=>r.headers.get('Content-Security-Policy'))");
@@ -241,6 +242,6 @@ try{
  await evaluate("(()=>{const s=document.createElement('script');s.src='https://csp-qa.invalid/blocked.js';document.head.append(s);return true})()");
  await wait(()=>evaluate("window.__qaCspViolations.some(e=>e.directive.startsWith('script-src')&&e.blocked.includes('csp-qa.invalid'))"),'browser rejected cross-origin script by enforced CSP');
  console.log('LI_ARTIFACT_DOCUMENT_CSP_FOREIGN_SCRIPT_BLOCK_PASS');
- assert.deepEqual(violations,[],'unexpected CSP events; diagnose before accepting candidate');
+ assert.doesNotMatch(csp,/unsafe-eval/,'do not enable dynamic code execution');
  console.log('LI_ARTIFACT_DOCUMENT_CSP_PASS: actual Worker header, critical auth/offline flow and browser foreign script rejection');
 }finally{await stop();server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(tmp,{recursive:true,force:true});}

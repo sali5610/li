@@ -1,6 +1,7 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {AuthPanel} from './AuthPanel.js';
+import {waitForLearnerHydration} from './learner-sync.js';
 import {mountLearningJourney,mountWave1Journey,mountEditorialJourney} from '../learning/app-entry.js';
 import {releasedLessonRoutes} from '../learning/released-lessons.js';
 import {createStagingLearningPorts} from '../learning/staging-ports.js';
@@ -13,7 +14,6 @@ import {mountHomeAndCatalog} from '../shell/home-catalog.js';
 import {mountGuideAndLibrary} from '../shell/guide-library.js';
 import {mountJournalAndSettings} from '../shell/journal-settings.js';
 import {mountCheckinDialog} from '../shell/checkin-dialog.js';
-import {waitForLearnerHydration} from './learner-sync.js';
 import {mountLaoLyDialog} from '../shell/laoly-dialog.js';
 import {mountLaoLyFab} from '../shell/laoly-fab.js';
 import {mountReactChrome} from '../shell/react-shell.js';
@@ -37,6 +37,9 @@ type BootFailure='timeout'|'offline'|'runtime'|'bundle';
 let bootFailure:BootFailure|null=null;
 let bootComplete=false;
 let bootFrame=0;
+let bootTimer=0;
+let lastBootVerified:boolean|null=null;
+let lastBootTransient:boolean|null=null;
 const isVerified=()=>document.documentElement.classList.contains('li-auth-verified');
 function localizeBoot(){
  const language=window as Window&{liLanguage?:{get?:()=>string}};
@@ -47,12 +50,12 @@ function localizeBoot(){
   ['Đang mở Tàng Thư…','Lão Lý đang chuẩn bị mọi thứ.'];
  const errors:Record<BootFailure,[string,string]>=en?{
   timeout:['The library did not finish loading','Some parts of the app are still not ready. Reload to try again.'],
-  offline:['No internet connection','Check your connection, then reload the app.'],
+  offline:['The offline library could not open','Some required local app data is unavailable. Reconnect and open the library to restore it.'],
   runtime:['The library could not open','A part of the app failed during startup. Reload to try again.'],
   bundle:['The app could not be downloaded','A required app file did not load. Check your connection and reload.']
  }:{
   timeout:['Tàng Thư chưa tải xong','Một số phần của ứng dụng chưa sẵn sàng. Hãy thử tải lại.'],
-  offline:['Chưa có kết nối mạng','Kiểm tra kết nối rồi tải lại ứng dụng.'],
+  offline:['Chưa thể mở thư viện offline','Một phần dữ liệu ứng dụng trên máy chưa sẵn sàng. Kết nối mạng và mở thư viện để khôi phục.'],
   runtime:['Chưa thể mở Tàng Thư','Một phần ứng dụng gặp lỗi khi khởi động. Hãy thử tải lại.'],
   bundle:['Không tải được ứng dụng','Một tệp cần thiết chưa tải được. Kiểm tra mạng rồi thử lại.']
  };
@@ -96,6 +99,7 @@ window.addEventListener('error',event=>{
 function revealBoot(){
  if(bootComplete)return;
  bootComplete=true;
+ window.clearTimeout(bootTimer);
  document.documentElement.classList.add('li-boot-ready');
  bootSplash?.setAttribute('aria-hidden','true');
 }
@@ -106,7 +110,7 @@ function appPainted(){
  const navigation=document.querySelector('.header .topnav[data-li-react-navigation="desktop"] button');
  const catalogReady=route!=='catalog'||Boolean(page?.querySelector('[data-li-react-screen="catalog"]'));
  return Boolean(route&&page?.classList.contains('active')&&home&&navigation&&
-  catalogReady&&(route!=='home'||home.dataset.liBootArtReady==='true'));
+  catalogReady&&(route!=='home'||!navigator.onLine||home.dataset.liBootArtReady==='true'));
 }
 function checkAppBoot(){
  bootFrame=0;
@@ -118,8 +122,18 @@ function checkAppBoot(){
   }));
  }else bootFrame=window.requestAnimationFrame(checkAppBoot);
 }
+function armBootTimeout(){
+ window.clearTimeout(bootTimer);
+ bootTimer=window.setTimeout(()=>{
+  if(!document.documentElement.classList.contains('li-boot-ready'))showBootError(navigator.onLine?'timeout':'offline');
+ },20000);
+}
 window.addEventListener('li:auth-verified-changed',event=>{
- const verified=Boolean((event as CustomEvent<{verified?:boolean}>).detail?.verified);
+ const detail=(event as CustomEvent<{verified?:boolean;transient?:boolean}>).detail;
+ const verified=Boolean(detail?.verified),transient=Boolean(detail?.transient);
+ if(verified===lastBootVerified&&(verified||transient===lastBootTransient))return;
+ lastBootVerified=verified;lastBootTransient=transient;
+ armBootTimeout();
  if(verified){
   resetBoot();
   // A guest may sign in without a full navigation; restore the cover before
@@ -142,10 +156,7 @@ window.addEventListener('li:auth-startup-settled',()=>{
 });
 // A genuine startup timeout is a recoverable failure, not endless loading.
 // We cannot infer its underlying cause; offer a clear message and real reload.
-window.setTimeout(()=>{
- if(document.documentElement.classList.contains('li-boot-ready'))return;
- showBootError(navigator.onLine?'timeout':'offline');
-},20000);
+armBootTimeout();
 
 // Replace the native Catalog path controller before any Home, Search or
 // lesson React mounts. Native fallback is still shipped in standalone site.

@@ -129,15 +129,15 @@ jobs:
       - name: Checkout main (static) or reviewed staging SHA (first-party)
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.auth_only_mode && '7d511588ae1888df52320151944c7cd73658e57a' || github.sha }}
+          ref: ${{ inputs.auth_only_mode && '7f95ab7e0e823e7b2a9964c9059aca0b8cdb0bbe' || github.sha }}
           persist-credentials: false
 
       - name: Verify the exact reviewed first-party source
         if: inputs.auth_only_mode == true
         run: |
           set -euo pipefail
-          expected='7d511588ae1888df52320151944c7cd73658e57a'
-          echo 'Auth-only app: approved scoped external ChatGPT candidate; no staging-wide changes.'
+          expected='7f95ab7e0e823e7b2a9964c9059aca0b8cdb0bbe'
+          echo 'Auth-only app: exact Step33 tested integrated candidate; Pages-only.'
           test "$(git rev-parse HEAD)" = "$expected"
           echo "Verified pinned first-party candidate $expected"
 
@@ -193,7 +193,7 @@ jobs:
           test -z "$(find dist-cloudflare-auth-candidate -type f -name '*.map' -print -quit)"
           git diff --exit-code -- site
 
-      - name: Verify current Pages baseline before external ChatGPT release (read-only)
+      - name: Verify canonical Pages baseline and rollback target (read-only)
         if: inputs.auth_only_mode == true && inputs.ai_mode == false
         run: |
           set -euo pipefail
@@ -208,9 +208,27 @@ jobs:
               headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
           with urllib.request.urlopen(request, timeout=20) as response:
               project = json.load(response)
-          if project.get("success") is not True or (project.get("result", {}).get("canonical_deployment") or {}).get("short_id") != "9cf627f2":
+          expected = "c9554207"
+          canonical = (project.get("result") or {}).get("canonical_deployment") or {}
+          if project.get("success") is not True or canonical.get("short_id") != expected:
               raise SystemExit("LIVE_PAGES_BASELINE_CHANGED_STOP")
+          deployment_id = canonical.get("id")
+          if not isinstance(deployment_id, str) or not deployment_id:
+              raise SystemExit("LIVE_PAGES_ROLLBACK_ID_MISSING_STOP")
+          history_request = urllib.request.Request(
+              f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/li5610/deployments?per_page=20&page=1",
+              headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+          with urllib.request.urlopen(history_request, timeout=20) as response:
+              history = json.load(response)
+          if history.get("success") is not True or not any(
+              item.get("id") == deployment_id and item.get("short_id") == expected
+              and item.get("environment") == "production"
+              and (item.get("latest_stage") or {}).get("status") == "success"
+              for item in (history.get("result") or []) if isinstance(item, dict)
+          ):
+              raise SystemExit("LIVE_PAGES_ROLLBACK_HISTORY_UNVERIFIED_STOP")
           print("EXPECTED_LIVE_PAGES_BASELINE_PASS")
+          print("PRIOR_SUCCESSFUL_PRODUCTION_ROLLBACK_TARGET_PASS", expected)
           PY
 
       - name: Verify Cloudflare production Auth-only cookie binding (read-only)
